@@ -22,13 +22,10 @@ import { cn } from "@/lib/utils"
 import { formatBytes } from "@/shared/format"
 import type { Json, Notify } from "@/shared/types"
 import {
-  appendTrafficSample,
-  summarizeDownloadRates,
-  trafficSamplesInRange,
+  TrafficHistory,
   trafficTrendOption,
   type TrafficChartPalette,
   type TrafficRange,
-  type TrafficSample,
 } from "./trafficProjection"
 import { applyPersistentMode, PersistentModeError, readPersistentMode, type PersistentMode, type PersistentModeRetry } from "./modeSetting"
 import { ServiceResources, useProjectResources } from "./ServiceResources"
@@ -65,8 +62,8 @@ export function Dashboard({
   notify: Notify
   onRefresh: () => Promise<void>
 }) {
-  const [samples, setSamples] = useState<TrafficSample[]>([])
-  const [rates, setRates] = useState({ up: 0, down: 0 })
+  const [history] = useState(() => new TrafficHistory())
+  const [sampleTime, setSampleTime] = useState(0)
   const [range, setRange] = useState<TrafficRange>("24h")
   const [chartPalette, setChartPalette] = useState<TrafficChartPalette | null>(null)
   const [modeBusy, setModeBusy] = useState(false)
@@ -100,18 +97,17 @@ export function Dashboard({
   }, [status?.version, modeRefresh])
 
   useEffect(() => {
-    if (!status?.traffic) {
-      setRates({ up: 0, down: 0 })
-      return
-    }
-    const next = {
-      up: Number(status.traffic.up || 0),
-      down: Number(status.traffic.down || 0),
-    }
-    const now = Date.now()
-    setRates(next)
-    setSamples((current) => appendTrafficSample(current, next, now))
-  }, [status?.traffic])
+    const traffic = status?.traffic
+    if (traffic) history.append({ ...traffic, at: status.trafficAt })
+    else history.interrupt()
+    setSampleTime(Date.now())
+  }, [history, status?.traffic, status?.trafficAt])
+
+  useEffect(() => {
+    if (status?.trafficConnected && status.traffic) return
+    const timer = window.setInterval(() => setSampleTime(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [status?.trafficConnected, Boolean(status?.traffic)])
 
   useEffect(() => {
     const root = document.documentElement
@@ -154,21 +150,25 @@ export function Dashboard({
     }
   }
 
-  const visibleSamples = useMemo(() => {
-    return trafficSamplesInRange(samples, range, Date.now())
-  }, [range, samples])
-  const totals = useMemo(() => summarizeDownloadRates(visibleSamples), [visibleSamples])
+  const totals = useMemo(() => history.project(range, Math.max(sampleTime, Date.now())), [history, range, sampleTime])
   const chartOption = useMemo(
-    () => chartPalette ? trafficTrendOption(visibleSamples, chartPalette) : null,
-    [chartPalette, visibleSamples],
+    () => chartPalette ? trafficTrendOption(totals, chartPalette) : null,
+    [chartPalette, totals],
   )
-  const downloadMetric = rateMetric(rates.down)
-  const uploadMetric = rateMetric(rates.up)
+  const rangeLabel = { "24h": "近 24 小时", "7d": "近 7 天", "30d": "近 30 天", month: "本月" }[range]
+  const stamp = (at: number) => new Date(at).toLocaleString("zh-CN", {
+    month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  })
+  const coverage = totals.first !== undefined && totals.last !== undefined
+    ? `本次首页采样 ${stamp(totals.first)} 至 ${stamp(totals.last)}${totals.gaps ? "，采样有中断" : ""}`
+    : "所选时段暂无采样"
+  const speed = (rate: number | null) => rate === null ? "—" : `${formatBytes(rate)}/s`
+  const peak = speed(totals.peak)
+  const downloadMetric = rateMetric(status?.traffic?.down)
+  const uploadMetric = rateMetric(status?.traffic?.up)
   const pending = status === null && !statusError
   const online = status?.controller === true && !statusError
-  const hasTraffic = Boolean(status?.traffic)
-  const cumulativeUpload = Number(status?.traffic?.upTotal || 0)
-  const cumulativeDownload = Number(status?.traffic?.downTotal || 0)
+  const hasTraffic = Number.isFinite(status?.traffic?.up) && Number.isFinite(status?.traffic?.down)
   const streamsHealthy = status?.trafficConnected === true && status?.memoryConnected === true
   const containerMemory = resources.value?.containerMemory
 
@@ -253,7 +253,7 @@ export function Dashboard({
                 ? streamsHealthy
                   ? "Core 运行中"
                   : "Core 运行中 · 实时流重连中"
-                : "Core 未连接"}
+                : status?.coreStopped ? "Core 已停止" : "Core 未连接"}
         </span>
       </section>
       {modeError && <Alert variant="destructive"><AlertDescription>{modeError}</AlertDescription></Alert>}
@@ -298,7 +298,7 @@ export function Dashboard({
           }
         >
           <div className="h-64 px-4 pt-6 pb-4">
-            {visibleSamples.length && chartOption ? (
+            {totals.count && chartOption ? (
               <ReactECharts
                 option={chartOption}
                 notMerge
@@ -307,24 +307,24 @@ export function Dashboard({
                 className="size-full"
                 style={{ height: "100%", width: "100%" }}
                 role="img"
-                aria-label="实时流量统计图"
+                aria-label={rangeLabel + "下载速率趋势"}
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">等待实时流量数据</div>
+              <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">所选时段暂无采样</div>
             )}
           </div>
-          <div className="flex h-10 items-center gap-5 border-t px-4 text-xs text-muted-foreground">
+          <div className="flex min-h-10 flex-wrap items-center gap-x-5 gap-y-1 border-t px-4 py-2 text-xs text-muted-foreground">
             <span className="flex items-center gap-2"><span className="size-2 rounded-sm bg-mode-rule" />下载速率</span>
-            <span>峰值 {formatBytes(totals.peak)}/s</span>
-            <span>平均 {formatBytes(totals.average)}/s</span>
+            <span>峰值 {peak}</span>
+            <span>平均 {speed(totals.average)}</span>
           </div>
         </Panel>
-        <Panel title="统计详情" desktopSpan={4}>
+        <Panel title="统计详情" meta={rangeLabel} desktopSpan={4}>
           {[
-            { label: "累计上传", value: hasTraffic ? formatBytes(cumulativeUpload) : "-", icon: ArrowUp },
-            { label: "累计下载", value: hasTraffic ? formatBytes(cumulativeDownload) : "-", icon: ArrowDown },
-            { label: "总流量", value: hasTraffic ? formatBytes(cumulativeUpload + cumulativeDownload) : "-", icon: Database },
-            { label: "峰值速率", value: `${formatBytes(totals.peak)}/s`, icon: Gauge },
+            { label: "上传", value: totals.bytes ? formatBytes(totals.bytes.up) : "—", icon: ArrowUp },
+            { label: "下载", value: totals.bytes ? formatBytes(totals.bytes.down) : "—", icon: ArrowDown },
+            { label: "总流量", value: totals.bytes ? formatBytes(totals.bytes.total) : "—", icon: Database },
+            { label: "峰值速率", value: peak, icon: Gauge },
           ].map((item) => (
             <div key={item.label} className="flex h-14 items-center gap-2 border-b px-4 last:border-b-0">
               <item.icon className="size-4 text-muted-foreground" />
@@ -332,6 +332,10 @@ export function Dashboard({
               <span className="ml-auto text-sm font-semibold tabular-nums">{item.value}</span>
             </div>
           ))}
+          <div className="flex flex-col gap-1 px-4 py-2 text-xs text-muted-foreground">
+            <span>{coverage}</span>
+            <span>仅统计已采集时段，流量按连续读数计算。</span>
+          </div>
         </Panel>
       </div>
 

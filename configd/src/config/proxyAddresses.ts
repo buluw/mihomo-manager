@@ -241,6 +241,7 @@ async function writeCountryCache(path: string, entries: Record<string, ProxyCoun
 }
 
 export class ProxyAddressReader {
+  private readonly previews = new Map<string, { identity: ProxyNodeIdentity; address: string; version: number | undefined; country: ProxyCountry }>();
   private readonly refreshing = new Map<number | undefined, Promise<{ addresses: ProxyAddresses; recognized: number; failed: number }>>();
   private countryMutationTail: Promise<void> = Promise.resolve();
   private readonly countryLookups = new Map<string, Promise<Omit<ProxyCountry, "updatedAt">>>();
@@ -284,8 +285,8 @@ export class ProxyAddressReader {
     }
   }
 
-  private async readAddresses(expectedLoadVersion?: number): Promise<Omit<ProxyAddresses, "countries">> {
-    const { content, source } = await this.options.readSource();
+  private async readAddresses(expectedLoadVersion?: number, applied?: Awaited<ReturnType<ProxyAddressReaderOptions["readSource"]>>): Promise<Omit<ProxyAddresses, "countries">> {
+    const { content, source } = applied ?? await this.options.readSource();
     if (expectedLoadVersion !== undefined && source?.loadVersion !== expectedLoadVersion) {
       throw new ProxyAddressSourceError("节点来源已变化，请刷新后再识别");
     }
@@ -332,7 +333,17 @@ export class ProxyAddressReader {
     return { ...addresses, countries };
   }
 
-  async recognizeCountry(identity: ProxyNodeIdentity, expectedLoadVersion?: number) {
+  async resolveNodeAddress(identity: ProxyNodeIdentity, expectedLoadVersion: number) {
+    const addresses = await this.readAddresses(expectedLoadVersion);
+    const address = identity.provider ? addresses.providers[identity.provider]?.[identity.name] : addresses.inline[identity.name];
+    if (typeof address !== "string" || !address) throw new ProxyAddressSourceError();
+    if (isIP(address)) return { address, ip: address };
+    const resolveHost = this.options.resolveAddress || (async (host: string) => (await lookup(host)).address);
+    const ip = await resolveHost(address).catch(() => "");
+    return { address, ip: isIP(ip) ? ip : null };
+  }
+
+  async recognizeCountry(identity: ProxyNodeIdentity, expectedLoadVersion?: number, preview = false) {
     const addresses = await this.readAddresses(expectedLoadVersion);
     const address = identity.provider
       ? addresses.providers[identity.provider]?.[identity.name]
@@ -343,13 +354,33 @@ export class ProxyAddressReader {
     if (!ip) throw new ProxyAddressSourceError("当前节点没有可查询的公网地址");
     const country = await this.lookupCountry(ip);
     const saved = { ...country, ip, updatedAt: new Date().toISOString() };
-    await this.mutateCountryCache({ [address]: saved });
+    const previewId = preview ? randomUUID() : undefined;
+    if (previewId) {
+      if (this.previews.size >= 512) this.previews.delete(this.previews.keys().next().value!);
+      this.previews.set(previewId, { identity, address, version: addresses.source?.loadVersion, country: saved });
+    } else await this.mutateCountryCache({ [address]: saved });
     return {
+      ...(previewId ? { previewId } : {}),
       countryCode: saved.countryCode,
       country: saved.country,
       ...(saved.region ? { region: saved.region } : {}),
       updatedAt: saved.updatedAt,
     };
+  }
+
+  async publishPreviews(ids: string[], applied: Awaited<ReturnType<ProxyAddressReaderOptions["readSource"]>>) {
+    const addresses = await this.readAddresses(undefined, applied);
+    const delta: Record<string, ProxyCountry> = {};
+    for (const id of ids) {
+      const preview = this.previews.get(id);
+      if (!preview || preview.version !== addresses.source?.loadVersion) throw new ProxyAddressSourceError();
+      const { provider, name } = preview.identity;
+      const address = provider ? addresses.providers[provider]?.[name] : addresses.inline[name];
+      if (address !== preview.address) throw new ProxyAddressSourceError();
+      delta[address] = preview.country;
+    }
+    await this.mutateCountryCache(delta);
+    for (const id of ids) this.previews.delete(id);
   }
 
   async refreshCountries(expectedLoadVersion?: number) {

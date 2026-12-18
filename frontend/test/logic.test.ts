@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parse } from "yaml";
 import { defaultDirectDelayTest, directDelayPresets, directDelayTestError, directDelayTestUrl } from "../src/shared/directDelay.ts";
 
 import { isExactConfigTabPath } from "../src/app/navigation.ts";
@@ -124,12 +123,11 @@ import {
   splitMergeGroup,
 } from "../src/features/proxies/proxyMergeSettings.ts";
 import {
-  analyzeProxyNodeRename,
+  afterMemberRename, renameDraftIssue,
   commitProxyRegionDrafts,
   displayedProxyRegion,
   migrateManualProxyRegion,
   ProxyNodeInfoSaveGuard,
-  renameInlineProxyNode,
   proxyRegionDraftValue,
   setManualProxyRegion,
 } from "../src/features/proxies/proxyNodeInfo.ts";
@@ -241,30 +239,6 @@ test("only multi-member merged proxy cards can switch protocols", () => {
   assert.equal(canSwitchProxyCardProtocol(single, 1), false);
   assert.equal(canSwitchProxyCardProtocol(groupedSingle, 1), false);
   assert.equal(canSwitchProxyCardProtocol(grouped, 2), true);
-});
-
-test("node rename safely updates exact simple and logical Mihomo policy references", () => {
-  const yaml = "proxies:\n  - name: old\n    type: ss\n  - name: other\n    type: ss\nproxy-groups:\n  - name: group\n    type: select\n    proxies: [old, other]\nrules:\n  - DOMAIN,example.test,old,no-resolve\n  - MATCH,old\n  - AND,((DOMAIN,a.example),(NETWORK,TCP)), old , no-resolve\n  - OR,((DOMAIN,b.example),(NETWORK,UDP)),old\n  - NOT,(DOMAIN,c.example),old\n  - SUB-RULE,child,old\nsub-rules:\n  child:\n    - MATCH,old\ndialer-proxy: old\n";
-  const renamed = renameInlineProxyNode(yaml, "old", "new");
-  const result = parse(renamed) as { rules: string[]; "sub-rules": Record<string, string[]> };
-  assert.equal(analyzeProxyNodeRename(renamed, { provider: "", name: "new" }).status, "unique");
-  assert.deepEqual(result.rules, [
-    "DOMAIN,example.test,new,no-resolve",
-    "MATCH,new",
-    "AND,((DOMAIN,a.example),(NETWORK,TCP)), new , no-resolve",
-    "OR,((DOMAIN,b.example),(NETWORK,UDP)),new",
-    "NOT,(DOMAIN,c.example),new",
-    "SUB-RULE,child,old",
-  ]);
-  assert.deepEqual(result["sub-rules"].child, ["MATCH,new"]);
-  assert.equal(analyzeProxyNodeRename(yaml, { provider: "source", name: "old" }).status, "provider");
-  assert.equal(analyzeProxyNodeRename(yaml, { provider: "", name: "missing" }).status, "missing");
-  assert.equal(analyzeProxyNodeRename(yaml, { provider: "", name: "old" }, "other").conflict, true);
-  assert.equal(analyzeProxyNodeRename("proxies:\n - {name: old}\n - {name: old}\n", { provider: "", name: "old" }).status, "ambiguous");
-  assert.throws(
-    () => renameInlineProxyNode("proxies:\n - {name: old}\nrules:\n - AND,((DOMAIN,a.example),old\n", "old", "new"),
-    /括号不平衡/,
-  );
 });
 
 test("manual regions override automatic values, can be cleared, and migrate with renames", () => {
@@ -1792,4 +1766,57 @@ test("automatic merge feedback distinguishes already merged nodes from unreadabl
   assert.match(automaticRecognitionFeedback(merged, repeated, addresses, available), /已读取 2 个节点地址.*已合并/);
   assert.match(automaticRecognitionFeedback(merged, merged, { ...addresses, groups: {} }, available), /没有符合自动合并条件/);
   assert.match(automaticRecognitionFeedback(merged, merged, { ...addresses, providers: {} }, available), /没有读到/);
+});
+
+test("a second rename resumes only on the original, rechecked source after manual application", () => {
+  const origin = { configName: "source.yaml", expectedSha256: "initial", fileName: "nodes.yaml", expectedFileSha256: "nodes",
+    expectedLoadVersion: 1, expectedMergeVersion: 2, expectedVersion: 3, server: "example.test", from: { provider: "file", name: "B" } };
+  const edit = { value: "next B", origin, expected: origin };
+  const saved = { ...origin, from: { ...origin.from, name: "A" } };
+  const draft = afterMemberRename(edit, saved, {
+    config: { name: origin.configName, sha256: "saved" }, file: { name: "nodes.yaml", sha256: "saved-nodes" },
+    settings: { schemaVersion: 1, version: 4, regions: [] }, merge: { schemaVersion: 1, version: 3, groups: [], exclusions: [] },
+  });
+  const target = { ...origin, expectedSha256: "saved", expectedFileSha256: "saved-nodes", expectedMergeVersion: 3, expectedLoadVersion: 4 };
+  assert.equal(draft.origin, origin);
+  assert.ok(renameDraftIssue(draft, origin, origin.configName, 1, 4));
+  assert.equal(renameDraftIssue(draft, target, target.configName, 4, 4), null);
+  for (const patch of [{ configName: "other.yaml" }, { fileName: "other.yaml" }, { expectedFileSha256: "other" },
+    { expectedSha256: "other" }, { server: "other.test" }, { from: saved.from }, { expectedMergeVersion: 4 }]) {
+    const wrong = { ...target, ...patch };
+    assert.ok(renameDraftIssue(draft, wrong, wrong.configName, 4, 4));
+    assert.equal(renameDraftIssue(draft, wrong, wrong.configName, 4, 5)?.canConfirm, undefined);
+  }
+  assert.equal(renameDraftIssue(draft, undefined, target.configName, 4, 5)?.canConfirm, undefined);
+  assert.equal(renameDraftIssue(draft, target, target.configName, 4, 5)?.canConfirm, true);
+  const confirmed = { ...draft, expected: { ...draft.expected, expectedVersion: 5 } };
+  assert.equal(renameDraftIssue(confirmed, target, target.configName, 4, 5), null);
+  assert.equal(renameDraftIssue(draft, target, target.configName, 4, 4), null);
+  assert.equal(draft.value, "next B");
+});
+
+test("first rename retries after a region conflict, keeping the next member's review and other regions", () => {
+  const [a, b, c, d] = ["A", "B", "C", "D"].map(name => ({ provider: "file", name }));
+  const origin = { configName: "source.yaml", expectedSha256: "source", fileName: "nodes.yaml", expectedFileSha256: "file",
+    expectedLoadVersion: 1, expectedMergeVersion: 1, expectedVersion: 1, server: "b.example.test", from: b };
+  const first = { ...origin, from: a, server: "a.example.test" };
+  const edits = { [proxyIdentityKey(b)]: "B draft", [proxyIdentityKey(c)]: "C draft" };
+  const external = { schemaVersion: 1 as const, version: 2, regions: [{ ...d, label: "D updated" }] };
+  assert.equal(renameDraftIssue({ value: "new A", origin: first, expected: first }, first,
+    origin.configName, 1, external.version)?.canConfirm, true);
+  const saved = { ...first, expectedVersion: external.version };
+  const result = { config: { name: origin.configName, sha256: "new source" }, file: { name: origin.fileName, sha256: "new file" },
+    settings: { ...external, version: 3 }, merge: { schemaVersion: 1 as const, version: 2, groups: [], exclusions: [] } };
+  const pending = afterMemberRename({ value: "new B", origin, expected: origin }, saved, result);
+  const target = { ...origin, expectedLoadVersion: 3, expectedSha256: result.config.sha256,
+    expectedFileSha256: result.file.sha256, expectedMergeVersion: result.merge.version };
+  assert.equal(pending.origin, origin);
+  assert.equal(pending.expected.expectedVersion, 1);
+  assert.equal(renameDraftIssue(pending, target, "other.yaml", 3, 3)?.canConfirm, undefined);
+  assert.equal(renameDraftIssue(pending, target, origin.configName, 3, 3)?.canConfirm, true);
+  const confirmed = { ...pending, expected: { ...pending.expected, expectedVersion: result.settings.version } };
+  assert.equal(renameDraftIssue(confirmed, target, origin.configName, 3, 3), null);
+  const next = migrateManualProxyRegion(result.settings, b, { ...b, name: confirmed.value }, edits[proxyIdentityKey(b)]);
+  assert.equal(proxyRegionDraftValue(edits, next, c, null), "C draft");
+  assert.deepEqual(next.regions, [{ ...d, label: "D updated" }, { ...b, name: "new B", label: "B draft" }]);
 });

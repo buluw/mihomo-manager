@@ -35,7 +35,8 @@ test("Core recovery uses bodyless fixed endpoints and does not expose host error
   };
   assert.deepEqual(await readCoreServiceStatus(), state);
   await operateCoreService("start"); await operateCoreService("restart");
-  assert.deepEqual(requests, [["/api/system/core", "GET", undefined], ["/api/system/core/start", "POST", undefined], ["/api/system/core/restart", "POST", undefined]]);
+  await operateCoreService("stop");
+  assert.deepEqual(requests, [["/api/system/core", "GET", undefined], ["/api/system/core/start", "POST", undefined], ["/api/system/core/restart", "POST", undefined], ["/api/system/core/stop", "POST", undefined]]);
   globalThis.fetch = async () => new Response("secret stderr", { status: 409 });
   await rejectsWithMessage(operateCoreService("start"), /正在执行操作/);
   globalThis.fetch = async () => new Response("secret stderr", { status: 503 });

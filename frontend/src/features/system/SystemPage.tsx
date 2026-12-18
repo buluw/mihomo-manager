@@ -5,7 +5,6 @@ import {
   Eraser,
   Search,
   RefreshCw,
-  RotateCw,
   ShieldAlert,
 } from "lucide-react"
 
@@ -16,7 +15,7 @@ import {
   type DnsQueryResponse,
   updateGeoData,
 } from "@/api/controllerClient"
-import { readCoreServiceStatus, type CoreServiceStatus } from "@/api/systemClient"
+import { operateCoreService, readCoreServiceStatus, type CoreAction, type CoreServiceStatus } from "@/api/systemClient"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -50,7 +49,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { Json, Notify } from "@/shared/types"
-import { coreFailureMessage, readControllerConnection, recoverCoreAndRefresh, type ControllerConnection } from "./settingsActions"
+import { CoreServiceRow } from "./CoreServiceRow"
+import { readControllerConnection, recoverCoreAndRefresh, type ControllerConnection } from "./settingsActions"
 import { ManagerSettingsPanel } from "./ManagerSettingsPanel"
 import { UpdatesMaintenance } from "./UpdatesMaintenance"
 import { recoverTunAndRefresh, type TunObservation } from "./tunRecovery"
@@ -71,38 +71,41 @@ export function SystemPage({
   const [busy, setBusy] = useState<BusyAction>(null)
   const [updateBusy, setUpdateBusy] = useState(false)
   const [settingsBusy, setSettingsBusy] = useState(false)
-  const [restartAction, setRestartAction] = useState<"start" | "restart" | null>(null)
   const [service, setService] = useState<CoreServiceStatus | null>(null)
-  const [serviceError, setServiceError] = useState<string | null>(null)
   const [connection, setConnection] = useState<ControllerConnection | null>(null)
   const [recoveryError, setRecoveryError] = useState<string | null>(null)
-  const restartWaitAbort = useRef<AbortController | null>(null)
+  const controlAbort = useRef<AbortController | null>(null)
   const serviceReadVersion = useRef(0)
-  const online = status?.controller === true && !statusError
+  const stopped = service?.state === "inactive" && !service.failure
+  const online = connection === "online" && status?.controller === true && !statusError
 
-  useEffect(() => () => restartWaitAbort.current?.abort(), [])
+  useEffect(() => () => controlAbort.current?.abort(), [])
+
+  const readStatus = async (signal: AbortSignal) => {
+    const version = ++serviceReadVersion.current
+    const core = await readCoreServiceStatus(signal).catch(() => null)
+    if (signal.aborted || version !== serviceReadVersion.current) return
+    const controller = core?.state === "inactive" && !core.failure
+      ? "unavailable" : await readControllerConnection(signal).catch(() => null)
+    if (signal.aborted || version !== serviceReadVersion.current) return
+    setService(core)
+    setConnection(controller)
+  }
 
   useEffect(() => {
     const request = new AbortController()
     let timer: ReturnType<typeof setTimeout>
     const poll = async () => {
-      if (!restartWaitAbort.current) {
-        const version = serviceReadVersion.current
-        const [core, controller] = await Promise.allSettled([
-          readCoreServiceStatus(request.signal), readControllerConnection(request.signal),
-        ])
-        if (request.signal.aborted) return
-        if (!restartWaitAbort.current && version === serviceReadVersion.current) {
-          if (core.status === "fulfilled") { setService(core.value); setServiceError(null) }
-          else { setService(null); setServiceError("无法读取核心服务状态") }
-          if (controller.status === "fulfilled") setConnection(controller.value)
-        }
-      }
+      if (!controlAbort.current) await readStatus(request.signal)
       if (!request.signal.aborted) timer = setTimeout(() => void poll(), 3_000)
     }
     void poll()
     return () => { request.abort(); clearTimeout(timer) }
   }, [])
+
+  useEffect(() => {
+    if (service && !controlAbort.current && stopped !== (status?.coreStopped === true)) void onRefresh()
+  }, [service, stopped, status?.coreStopped, onRefresh])
 
   const runBusyAction = async (action: string, operation: () => Promise<void>, success: string) => {
     if (!online || busy) return false
@@ -119,41 +122,42 @@ export function SystemPage({
     }
   }
 
-  const restart = async (action: "start" | "restart") => {
-    if (busy || updateBusy || settingsBusy || restartWaitAbort.current) return
-    setRestartAction(null)
+  const control = async (action: CoreAction) => {
+    if (busy || updateBusy || settingsBusy || controlAbort.current) return
     const abort = new AbortController()
-    restartWaitAbort.current = abort
+    controlAbort.current = abort
     serviceReadVersion.current++
-    setBusy("restart")
+    setBusy(action)
     setRecoveryError(null)
     try {
+      if (action === "stop") {
+        await operateCoreService(action, abort.signal)
+        if (!abort.signal.aborted) {
+          await onRefresh()
+          notify("核心服务已停止")
+        }
+        return
+      }
       if (!(await recoverCoreAndRefresh(action, abort.signal, onRefresh))) return
       notify(action === "start" ? "核心已启动，Controller 已恢复" : "核心已重启，Controller 已恢复")
     } catch (error) {
       if (abort.signal.aborted) return
+      void onRefresh()
       setRecoveryError(systemErrorMessage(error as Error))
       notify(systemErrorMessage(error as Error), "error")
     } finally {
-      if (restartWaitAbort.current === abort) {
-        const [core, controller] = await Promise.allSettled([
-          readCoreServiceStatus(abort.signal), readControllerConnection(abort.signal),
-        ])
-        if (!abort.signal.aborted) {
-          if (core.status === "fulfilled") { setService(core.value); setServiceError(null) }
-          else { setService(null); setServiceError("无法读取核心服务状态") }
-          if (controller.status === "fulfilled") setConnection(controller.value)
-        }
-        restartWaitAbort.current = null
+      if (controlAbort.current === abort) {
+        await readStatus(abort.signal)
+        controlAbort.current = null
         if (!abort.signal.aborted) setBusy(null)
       }
     }
   }
 
   const recoverTun = async (devices: string[]): Promise<TunObservation | null> => {
-    if (busy || updateBusy || settingsBusy || restartWaitAbort.current) return null
+    if (busy || updateBusy || settingsBusy || controlAbort.current) return null
     const abort = new AbortController()
-    restartWaitAbort.current = abort
+    controlAbort.current = abort
     serviceReadVersion.current++
     setBusy("tun-recovery")
     setRecoveryError(null)
@@ -162,8 +166,8 @@ export function SystemPage({
       if (recovered) notify("恢复已确认：核心服务和 Controller 正常，TUN 已关闭，目标网卡已释放")
       return recovered
     } finally {
-      if (restartWaitAbort.current === abort) {
-        restartWaitAbort.current = null
+      if (controlAbort.current === abort) {
+        controlAbort.current = null
         if (!abort.signal.aborted) setBusy(null)
       }
     }
@@ -173,27 +177,22 @@ export function SystemPage({
   const clearDns = () => runBusyAction("dns", flushDnsCache, "DNS 缓存已清空")
   const updateGeo = () => runBusyAction("geo", updateGeoData, "GEO 数据已更新")
 
-  const serviceText = !service ? (serviceError ? "未知" : "读取中") : service.running ? "运行中"
-    : ({ active: "等待就绪", inactive: "已停止", activating: "启动中", deactivating: "停止中", failed: "启动失败", unknown: "未知" })[service.state]
-  const recoveryAction = service && ["inactive", "failed"].includes(service.state) ? "start" : "restart"
-  const recoveryLabel = recoveryAction === "start" ? "启动核心" : "重启核心"
-  const recoveryDisabled = updateBusy || settingsBusy || busy !== null || service?.busy || service?.state === "deactivating" || connection === "authentication-failed"
-    || (!service && connection !== "online")
-  const failureMessage = coreFailureMessage(service)
-
   return (
     <div className="h-full min-h-0">
       <ManagerSettingsPanel
         notify={notify}
         onRefresh={onRefresh}
+        coreStopped={stopped}
         coreVersion={typeof status?.version === "string" ? status.version : undefined}
         coreBusy={updateBusy || busy !== null || Boolean(service?.busy)}
         recoveringTun={busy === "tun-recovery"}
         onRecoverTun={recoverTun}
         onApplyingChange={setSettingsBusy}
+        coreService={<CoreServiceRow service={service} connection={connection} error={recoveryError}
+          pending={busy} disabled={updateBusy || settingsBusy || busy !== null || Boolean(service?.busy)} onControl={control} />}
         dnsTools={
           <SettingsGroup title="DNS 工具">
-              {!online && <Alert><AlertDescription>Controller 未连接，DNS 工具暂不可用；可在更新与维护中检查服务状态或恢复核心。</AlertDescription></Alert>}
+              {!online && <Alert><AlertDescription>Controller 未连接，DNS 工具暂不可用。请在“常规”中检查核心服务。</AlertDescription></Alert>}
               <ToolRow label="DNS 查询"><DnsQueryDialog online={online} disabled={busy !== null} /></ToolRow>
               <CacheToolRow title="DNS 缓存" description="清空解析结果缓存，不影响 Fake-IP 映射"
                 dialogTitle="确认清空 DNS 缓存" dialogDescription="该操作会移除现有 DNS 解析缓存，后续查询由 Mihomo 重新解析。"
@@ -203,23 +202,8 @@ export function SystemPage({
                 busy={busy === "fakeip"} disabled={!online || busy !== null} onConfirm={clearFakeIp} />
           </SettingsGroup>
         }
-        maintenance={active => <UpdatesMaintenance active={active} disabled={busy !== null || settingsBusy || Boolean(service?.busy)} updateBusy={updateBusy} onRefresh={onRefresh} onBusyChange={setUpdateBusy}>
-          <SettingsGroup title="运行维护">
-            <ToolRow label="核心服务" description={serviceText + (connection === "online" ? " · Controller 已连接" : " · Controller 未连接")}>
-              <Button variant="outline" size="sm" disabled={Boolean(recoveryDisabled) || restartAction !== null} onClick={() => setRestartAction(recoveryAction)}>
-                <RotateCw data-icon="inline-start" className={busy === "restart" ? "animate-spin" : undefined} />{busy === "restart" ? "恢复中" : recoveryLabel}
-              </Button>
-            </ToolRow>
-            {restartAction && <div className="px-3 py-3 md:px-4"><Alert>
-              <AlertDescription className="gap-3">
-                <p>{restartAction === "start" ? "启动固定的 Mihomo Core 服务，并确认 Controller 恢复。" : "重启会短暂中断代理连接；随后确认 Controller 恢复。"}</p>
-                <div className="flex gap-2 md:justify-end">
-                  <Button variant="outline" size="sm" className="flex-1 md:flex-none" onClick={() => setRestartAction(null)}>取消</Button>
-                  <Button size="sm" className="flex-1 md:flex-none" disabled={Boolean(recoveryDisabled)} onClick={() => void restart(restartAction)}><RotateCw data-icon="inline-start" />{restartAction === "start" ? "确认启动" : "确认重启"}</Button>
-                </div>
-              </AlertDescription>
-            </Alert></div>}
-            {(serviceError || failureMessage || recoveryError || connection === "authentication-failed") && <Alert variant="destructive"><AlertDescription>{recoveryError || failureMessage || serviceError || "Controller 认证失败，请检查部署中的内部连接凭据。"}</AlertDescription></Alert>}
+        maintenance={active => <UpdatesMaintenance active={active} coreStopped={service?.state === "inactive" || service?.state === "failed"} disabled={busy !== null || settingsBusy || Boolean(service?.busy)} updateBusy={updateBusy} onRefresh={onRefresh} onBusyChange={setUpdateBusy}>
+          <SettingsGroup title="数据更新">
             <ToolRow label="GEO 数据">
               <Button variant="outline" size="sm" disabled={!online || busy !== null || updateBusy || settingsBusy} onClick={() => void updateGeo()}>
                 <RefreshCw data-icon="inline-start" className={busy === "geo" ? "animate-spin" : undefined} />{busy === "geo" ? "更新中" : "更新 GEO 数据"}

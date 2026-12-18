@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { controllerApi, subscribeController } from "@/api/controllerClient";
+import { readCoreServiceStatus } from "@/api/systemClient";
+import { ControllerError, controllerApi, subscribeController } from "@/api/controllerClient";
 import type { Json, Notify } from "@/shared/types";
 import {
   StatusRequestController,
@@ -13,6 +14,7 @@ const STATUS_POLL_INTERVAL = 10_000;
 export function useControllerStatus(notify: Notify) {
   const [status, setStatus] = useState<Json | null>(null);
   const [statusError, setStatusError] = useState(false);
+  const stopped = status?.coreStopped === true;
   const statusRequest = useRef<StatusRequestController<Json> | null>(null);
 
   const runStatusRequest = useCallback(
@@ -25,13 +27,25 @@ export function useControllerStatus(notify: Notify) {
   useEffect(() => {
     const controller = new StatusRequestController<Json>(
       async (signal) => {
-        const [version, configs, connections] = await Promise.all([
+        const isStopped = async () => {
+          const service = await readCoreServiceStatus(signal).catch(() => null);
+          return service?.state === "inactive" && !service.running && !service.failure;
+        };
+        const offline = { controller: false, coreStopped: true };
+        if (stopped && await isStopped()) return offline;
+        const snapshot = await Promise.all([
           controllerApi<Json>("/version", { signal }),
           controllerApi<Json>("/configs", { signal }),
           controllerApi<Json>("/connections", { signal }),
-        ]);
+        ]).catch(async error => {
+          if (!stopped && !signal.aborted && !(error instanceof ControllerError && [401, 403].includes(error.status))
+            && await isStopped()) return null;
+          throw error;
+        });
+        if (!snapshot) return offline;
+        const [version, configs, connections] = snapshot;
         return {
-          controller: true,
+          controller: true, coreStopped: false,
           version: version.version || version.meta,
           mode: configs.mode,
           configs,
@@ -40,7 +54,7 @@ export function useControllerStatus(notify: Notify) {
       },
       {
         success: (next) => {
-          setStatus((current) => ({ ...current, ...next }));
+          setStatus((current) => next.coreStopped ? next : { ...current, ...next });
           setStatusError(false);
         },
         failure: (error, report) => {
@@ -55,10 +69,16 @@ export function useControllerStatus(notify: Notify) {
     const stopLifecycle = startControllerStatusLifecycle({
       request: () => controller.run(),
       connectStreams: () => {
+        if (stopped) return () => {};
         const stopTraffic = subscribeController<Json>(
           "/traffic",
-          (traffic) => setStatus((current) => ({ ...current, traffic })),
-          (trafficConnected) => setStatus((current) => ({ ...current, trafficConnected })),
+          (traffic) => {
+            const trafficAt = Date.now();
+            setStatus((current) => ({ ...current, traffic, trafficAt }));
+          },
+          (trafficConnected) => setStatus((current) => ({
+            ...current, trafficConnected, ...(!trafficConnected && { traffic: null }),
+          })),
         );
         const stopMemory = subscribeController<Json>(
           "/memory",
@@ -80,7 +100,7 @@ export function useControllerStatus(notify: Notify) {
       controller.dispose();
       if (statusRequest.current === controller) statusRequest.current = null;
     };
-  }, [notify]);
+  }, [notify, stopped]);
 
   return { status, statusError, refreshStatus, refreshStatusWithReport };
 }

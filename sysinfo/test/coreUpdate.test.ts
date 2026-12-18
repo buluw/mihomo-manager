@@ -25,6 +25,45 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test("rollback reserves Core control during the previous-version probe and releases on failure", { timeout: 5000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "core-rollback-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const probing = deferred(), probe = deferred(), stopping = deferred(), stop = deferred(), switchDone = deferred();
+  const operations: string[] = [];
+  const manager = new CoreUpdates(directory, join(directory, "installed"), {
+    transfer: async () => { throw new Error("unexpected transfer"); }, proxyFor: async () => null,
+    probeBinary: async () => { probing.resolve(); await probe.promise; return { version, sha256: sha(binary) }; },
+    controlCoreUpdate: async action => { operations.push(action); await switchDone.promise; return "ok"; },
+  });
+  const server = createSysinfoServer(async () => [], {
+    read: async () => ({ state: "inactive", running: false, failure: null, exitStatus: 0 }),
+    control: async action => { operations.push(action); stopping.resolve(); await stop.promise; },
+  }, manager);
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { probe.resolve(); stop.resolve(); switchDone.resolve(); server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address === "object");
+  const post = (path: string, sha256?: string) => fetch("http://127.0.0.1:" + address.port + "/core/" + path,
+    { method: "POST", ...(sha256 && { body: JSON.stringify({ sha256 }) }) });
+  const rollback = post("update/rollback", sha(binary));
+  await probing.promise;
+  for (const action of ["stop", "start", "restart"]) assert.equal((await post(action)).status, 409);
+  assert.deepEqual(operations, []);
+  probe.resolve();
+  assert.equal((await rollback).status, 202);
+  assert.equal((await post("stop")).status, 409);
+  switchDone.resolve();
+  while (manager.busy) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await post("update/rollback", "changed")).status, 400);
+  assert.equal(manager.busy, false);
+  const request = post("stop");
+  await stopping.promise;
+  assert.equal((await post("update/rollback", sha(binary))).status, 409);
+  assert.equal((await post("update/install", sha(binary))).status, 409);
+  stop.resolve();
+  assert.equal((await request).status, 200);
+  assert.deepEqual(operations, ["rollback", "stop"]);
+});
+
 for (const outcome of ["success", "failure"] as const) {
   test("concurrent uploads preserve the owner through " + outcome, { timeout: 5000 }, async t => {
     const directory = await mkdtemp(join(tmpdir(), "core-upload-owner-"));

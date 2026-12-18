@@ -40,10 +40,9 @@ import {
   type ProviderCleanupItem,
   type ProviderFileService,
 } from "./providerFiles/service.js";
-import type {
-  ProxyNodeIdentity,
-  ProxyNodeSettingsService,
-} from "./proxyNodeSettings/service.js";
+import { ProxyNodeNameConflictError, ProxyNodeReferenceError } from "./proxyNodeSettings/nodeRename.js";
+import type { NodeRename, NodeSelection, saveProxyNodeInfoUnqueued } from "./proxyNodeSettings/renameOperation.js";
+import type { ProxyNodeSettingsService } from "./proxyNodeSettings/service.js";
 import { SubscriptionService } from "./subscriptions/service.js";
 import type { SubscriptionInput } from "./subscriptions/types.js";
 import { ManagerSettingsConflictError, ManagerSettingsValidationError, type ManagerSettingsService, type ManagerOverrides } from "./managerSettings/service.js";
@@ -56,15 +55,8 @@ export interface ConfigdServerOptions {
   proxyNodeSettings?: ProxyNodeSettingsService;
   providerFiles?: ProviderFileService;
   managerSettings?: ManagerSettingsService;
-  saveProxyNodeInfo?: (input: {
-    configName: string;
-    content: string;
-    expectedSha256: string;
-    expectedVersion: number;
-    from: ProxyNodeIdentity;
-    to: ProxyNodeIdentity;
-    region: string | null;
-  }) => Promise<unknown>;
+  nodeRenameTarget?: (input: NodeSelection) => Promise<unknown>;
+  saveProxyNodeInfo?: (input: NodeRename) => ReturnType<typeof saveProxyNodeInfoUnqueued>;
   maxBodyBytes: number;
   allowedOrigin?: string;
 }
@@ -326,15 +318,16 @@ export function createConfigdServer(options: ConfigdServerOptions) {
         if (!Number.isSafeInteger(body.expectedLoadVersion)) throw new RequestError("source version is required");
         return json(response, 200, await options.proxyAddresses.refreshCountries(body.expectedLoadVersion as number));
       }
-      if (options.proxyAddresses && request.method === "POST" && url.pathname === "/proxy-addresses/country") {
+      if (options.proxyAddresses && request.method === "POST" && ["/proxy-addresses/country", "/proxy-addresses/address"].includes(url.pathname)) {
         const body = await readJson(request, options.maxBodyBytes);
         if (typeof body.provider !== "string" || typeof body.name !== "string" || !body.name.trim() || !Number.isSafeInteger(body.expectedLoadVersion)) {
           throw new RequestError("provider and name are required");
         }
-        return json(response, 200, await options.proxyAddresses.recognizeCountry({
-          provider: body.provider,
-          name: body.name,
-        }, body.expectedLoadVersion as number));
+        const identity = { provider: body.provider, name: body.name };
+        const version = body.expectedLoadVersion as number;
+        return json(response, 200, url.pathname.endsWith("/address")
+          ? await options.proxyAddresses.resolveNodeAddress(identity, version)
+          : await options.proxyAddresses.recognizeCountry(identity, version, body.preview === true));
       }
       if (options.managerSettings && request.method === "GET" && url.pathname === "/manager-settings") {
         return json(response, 200, await options.managerSettings.read());
@@ -433,46 +426,34 @@ export function createConfigdServer(options: ConfigdServerOptions) {
         return json(response, 200, await options.proxyNodeSettings.save({
           expectedVersion: body.expectedVersion as number,
           regions: body.regions as never,
+          ...(body.previewIds === undefined ? {} : { previewIds: body.previewIds as string[] }),
         }));
       }
-      if (options.saveProxyNodeInfo && request.method === "PUT" && url.pathname === "/proxy-node-settings/rename") {
+      if ((options.nodeRenameTarget && request.method === "POST" && url.pathname === "/proxy-node-settings/target") ||
+          (options.saveProxyNodeInfo && request.method === "PUT" && url.pathname === "/proxy-node-settings/rename")) {
         const body = await readJson(request, options.maxBodyBytes);
-        if (
-          typeof body.configName !== "string"
-          || typeof body.content !== "string"
-          || typeof body.expectedSha256 !== "string"
-          || !/^[a-f0-9]{64}$/i.test(body.expectedSha256)
-          || !Number.isSafeInteger(body.expectedVersion)
-          || (body.expectedVersion as number) < 0
-          || !body.from
-          || typeof body.from !== "object"
-          || Array.isArray(body.from)
-          || !body.to
-          || typeof body.to !== "object"
-          || Array.isArray(body.to)
-          || (body.region !== null && typeof body.region !== "string")
-        ) throw new RequestError("invalid proxy node rename request");
-        const from = body.from as Record<string, unknown>;
-        const to = body.to as Record<string, unknown>;
-        if (
-          from.provider !== ""
-          || to.provider !== ""
-          || typeof from.name !== "string"
-          || !from.name
-          || typeof to.name !== "string"
-          || !to.name
-        ) {
-          throw new RequestError("provider nodes cannot be renamed");
-        }
-        return json(response, 200, await options.saveProxyNodeInfo({
-          configName: body.configName,
-          content: body.content,
-          expectedSha256: body.expectedSha256,
-          expectedVersion: body.expectedVersion as number,
-          from: from as ProxyNodeIdentity,
-          to: to as ProxyNodeIdentity,
-          region: body.region,
-        }));
+        const from = body.from as Record<string, unknown> | null;
+        if (typeof body.configName !== "string" || !Number.isSafeInteger(body.expectedLoadVersion)
+          || typeof body.server !== "string" || !body.server || typeof from?.provider !== "string"
+          || typeof from.name !== "string" || !from.name.trim()) throw new RequestError();
+        const selected = { configName: body.configName, expectedLoadVersion: body.expectedLoadVersion as number,
+          server: body.server, from: { provider: from.provider, name: from.name } };
+        if (request.method === "POST") return json(response, 200, await options.nodeRenameTarget!(selected));
+        const to = body.to as Record<string, unknown> | null;
+        const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+        if (!sha(body.expectedSha256) || !Number.isSafeInteger(body.expectedVersion)
+          || !Number.isSafeInteger(body.expectedMergeVersion) || (body.region !== null && typeof body.region !== "string")
+          || to?.provider !== from.provider || typeof to.name !== "string" || body.content !== undefined) throw new RequestError();
+        const file = body.fileName !== undefined || body.expectedFileSha256 !== undefined;
+        if (file && (typeof body.fileName !== "string" || !sha(body.expectedFileSha256))) throw new RequestError();
+        const result = await options.saveProxyNodeInfo!({
+          ...selected, expectedSha256: body.expectedSha256, expectedVersion: body.expectedVersion as number,
+          expectedMergeVersion: body.expectedMergeVersion as number, region: body.region,
+          to: { provider: from.provider, name: to.name.trim() },
+          ...(file && { fileName: body.fileName as string, expectedFileSha256: body.expectedFileSha256 as string }),
+        });
+        emitConfigChange("save", result.config.name, result.config.sha256);
+        return json(response, 200, result);
       }
       if (request.method === "POST" && url.pathname === "/validate") {
         const body = await readJson(request, options.maxBodyBytes);
@@ -1004,6 +985,8 @@ export function createConfigdServer(options: ConfigdServerOptions) {
       if (error instanceof ConfigConflictError) return json(response, 409, { error: "config_conflict" });
       if (error instanceof ProxyMergeSettingsConflictError) return json(response, 409, { error: "proxy_merge_settings_conflict" });
       if (error instanceof ProxyMergeSettingsValidationError) return json(response, 400, { error: "invalid_proxy_merge_settings" });
+      if (error instanceof ProxyNodeReferenceError) return json(response, 400, { error: "proxy_node_reference_uncertain" });
+      if (error instanceof ProxyNodeNameConflictError) return json(response, 409, { error: "proxy_node_name_conflict" });
       if (error instanceof ProxyNodeSettingsConflictError) return json(response, 409, { error: "proxy_node_settings_conflict" });
       if (error instanceof ProxyNodeSettingsValidationError) return json(response, 400, { error: "invalid_proxy_node_settings" });
       if (error instanceof ProxyNodeInfoTransactionError) return json(response, 500, { error: "proxy_node_info_transaction_failed" });

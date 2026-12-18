@@ -3,7 +3,8 @@ import { join, resolve } from "node:path";
 import { ConfigStore } from "./config/store.js";
 import { ProxyAddressReader, proxyAddressSource } from "./config/proxyAddresses.js";
 import { ProxyMergeSettingsService } from "./proxyMergeSettings/service.js";
-import { ProxyNodeSettingsService, saveProxyNodeInfoUnqueued } from "./proxyNodeSettings/service.js";
+import { nodeRenameTargetUnqueued, saveProxyNodeInfoUnqueued } from "./proxyNodeSettings/renameOperation.js";
+import { ProxyNodeSettingsService } from "./proxyNodeSettings/service.js";
 import { ProviderFileService } from "./providerFiles/service.js";
 import { createConfigdServer } from "./server.js";
 import { SubscriptionService } from "./subscriptions/service.js";
@@ -128,9 +129,16 @@ const proxyMergeSettings = new ProxyMergeSettingsService({
   writeQueue,
 });
 const proxyNodeSettings = new ProxyNodeSettingsService({
+  publishPreviewsUnqueued: async ids => proxyAddresses.publishPreviews(ids, proxyAddressSource(await managerSettings.readAppliedUnqueued())),
   statePath: resolve(process.env.CONFIGD_PROXY_NODE_SETTINGS_PATH || join(dataDir, "proxy-node-settings.json")),
   writeQueue,
 });
+
+async function nodeSourcesUnqueued(configName: string) {
+  return { store, files: providerFiles!, merge: proxyMergeSettings, settings: proxyNodeSettings,
+    applied: proxyAddressSource(await managerSettings.readAppliedUnqueued()),
+    subscriptionManaged: Boolean(subscriptions.configOwner(configName)) };
+}
 
 const host = process.env.CONFIGD_HOST?.trim() || "127.0.0.1";
 const port = positiveInt("CONFIGD_PORT", 9081);
@@ -142,11 +150,10 @@ const server = createConfigdServer({
   proxyNodeSettings,
   managerSettings,
   providerFiles,
-  saveProxyNodeInfo: (input) => writeQueue.enqueue(() => saveProxyNodeInfoUnqueued({
-    store,
-    settingsService: proxyNodeSettings,
-    ...input,
-  })),
+  nodeRenameTarget: input => writeQueue.enqueue(async () =>
+    nodeRenameTargetUnqueued(input, await nodeSourcesUnqueued(input.configName))),
+  saveProxyNodeInfo: input => writeQueue.enqueue(async () =>
+    saveProxyNodeInfoUnqueued(input, await nodeSourcesUnqueued(input.configName))),
   maxBodyBytes,
   ...(process.env.CONFIGD_ALLOWED_ORIGIN ? { allowedOrigin: process.env.CONFIGD_ALLOWED_ORIGIN } : {}),
 });

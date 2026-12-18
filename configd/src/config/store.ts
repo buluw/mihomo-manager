@@ -515,12 +515,14 @@ export class ConfigStore {
   }
 
   async validate(content: string, sourceName?: string) {
-    await this.writeQueue.enqueue(async () => {
-      if (sourceName) this.pathForName(sourceName);
-      const issues = await this.providerIssues(content, sourceName);
-      if (issues.length) throw new ConfigProviderFilesError(issues);
-      await this.withCandidate(sourceName ? await this.mapProviderContent(sourceName, content) : content, async () => undefined);
-    });
+    await this.writeQueue.enqueue(() => this.validateUnqueued(content, sourceName));
+  }
+
+  async validateUnqueued(content: string, sourceName?: string) {
+    if (sourceName) this.pathForName(sourceName);
+    const issues = await this.providerIssues(content, sourceName);
+    if (issues.length) throw new ConfigProviderFilesError(issues);
+    await this.withCandidate(sourceName ? await this.mapProviderContent(sourceName, content) : content, async () => undefined);
   }
 
   // Used only by the runtime-file store, whose configured path is outside editable files.

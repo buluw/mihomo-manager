@@ -1827,6 +1827,30 @@ export class ProviderFileService {
     return record;
   }
 
+  async nodeFileUnqueued(source: ConfigSnapshot, provider: string) {
+    const target = source.collectionPaths?.find(item => item.category === "proxy" && item.name === provider);
+    if (!target?.fileName || target.status || target.writable === false) throw new ProviderFileReadOnlyError();
+    const file = await this.readSnapshotUnqueued(target.fileName);
+    if (file.category !== "proxy" || !file.writable || file.httpCache || file.referencePath !== target.referencePath) {
+      throw new ProviderFileReadOnlyError();
+    }
+    return file;
+  }
+
+  async saveNodeWorkspaceUnqueued(source: ConfigSnapshot, content: string, body: CollectionFileDraft,
+    validate?: (mapped: string) => Promise<void>) {
+    await this.assertWritable("proxy", body.fileName);
+    if (Buffer.byteLength(body.content) > this.options.maxContentBytes) throw new ProviderFileValidationError();
+    const context = this.workspaceContext();
+    if (validate) context.validateStaged = async files => {
+      const stage = this.hiddenPath(files[0]!.stage);
+      const paths = (source.collectionPaths ?? []).map(item =>
+        item.category === "proxy" && item.name === body.name ? { ...item, referencePath: stage } : item);
+      await validate(mappedCollectionContent(content, paths));
+    };
+    return saveWorkspace(context, source, content, [body], []);
+  }
+
   private async readSnapshotUnqueued(fileName: string, requestedCategory: ProviderCategory = "proxy", references?: Map<string, Set<ProviderCategory> | null>): Promise<ProviderFileRecord & { content: string }> {
     if (this.isJournalAliasHidden(fileName, requestedCategory)) {
       throw new ProviderFileNotFoundError("provider file not found");

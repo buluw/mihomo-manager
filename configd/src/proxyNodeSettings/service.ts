@@ -3,11 +3,9 @@ import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import {
-  ProxyNodeInfoTransactionError,
   ProxyNodeSettingsConflictError,
   ProxyNodeSettingsValidationError,
 } from "../config/errors.js";
-import type { ConfigStore } from "../config/store.js";
 import { WriteQueue } from "../writeQueue.js";
 
 export type ProxyNodeIdentity = {
@@ -28,6 +26,7 @@ export type ProxyNodeSettings = {
 export type ProxyNodeSettingsInput = {
   expectedVersion: number;
   regions: ProxyNodeRegion[];
+  previewIds?: string[];
 };
 
 export type ProxyNodeRegionMigration = {
@@ -41,6 +40,7 @@ export type ProxyNodeSettingsServiceOptions = {
   statePath: string;
   writeQueue?: WriteQueue;
   beforeRename?: () => Promise<void>;
+  publishPreviewsUnqueued?: (ids: string[]) => Promise<void>;
 };
 
 const EMPTY_SETTINGS: ProxyNodeSettings = {
@@ -123,7 +123,7 @@ export class ProxyNodeSettingsService {
     }
   }
 
-  private async publish(next: ProxyNodeSettings) {
+  private async publish(next: ProxyNodeSettings, previewIds?: string[]) {
     const directory = dirname(this.options.statePath);
     await mkdir(directory, { recursive: true });
     const temporary = join(directory, `.${basename(this.options.statePath)}.${randomBytes(8).toString("hex")}.tmp`);
@@ -134,6 +134,10 @@ export class ProxyNodeSettingsService {
         flag: "wx",
       });
       await this.options.beforeRename?.();
+      if (previewIds !== undefined) {
+        if (!Array.isArray(previewIds) || !previewIds.every(id => typeof id === "string") || !this.options.publishPreviewsUnqueued) invalid();
+        if (previewIds.length) await this.options.publishPreviewsUnqueued(previewIds);
+      }
       await rename(temporary, this.options.statePath);
     } finally {
       await unlink(temporary).catch(() => undefined);
@@ -148,7 +152,7 @@ export class ProxyNodeSettingsService {
     if (current.version !== version) {
       throw new ProxyNodeSettingsConflictError("proxy node settings version conflict");
     }
-    return this.publish({ ...validated, version: current.version + 1 });
+    return this.publish({ ...validated, version: current.version + 1 }, input.previewIds);
   }
 
   save(input: ProxyNodeSettingsInput) {
@@ -176,37 +180,5 @@ export class ProxyNodeSettingsService {
       version: current.version + 1,
       regions: [...regions.values()],
     });
-  }
-}
-
-export async function saveProxyNodeInfoUnqueued(input: {
-  store: ConfigStore;
-  settingsService: ProxyNodeSettingsService;
-  configName: string;
-  content: string;
-  expectedSha256: string;
-  expectedVersion: number;
-  from: ProxyNodeIdentity;
-  to: ProxyNodeIdentity;
-  region: string | null;
-}) {
-  const [previousConfig, currentSettings] = await Promise.all([
-    input.store.read(input.configName),
-    input.settingsService.read(),
-  ]);
-  if (currentSettings.version !== input.expectedVersion) {
-    throw new ProxyNodeSettingsConflictError("proxy node settings version conflict");
-  }
-  const savedConfig = await input.store.saveFileUnqueued(input.configName, input.content, input.expectedSha256);
-  try {
-    const settings = await input.settingsService.migrateRegionUnqueued(input);
-    return { config: savedConfig, settings };
-  } catch (error) {
-    try {
-      await input.store.restoreFileUnqueued(previousConfig.name, previousConfig.content, savedConfig.sha256);
-    } catch {
-      throw new ProxyNodeInfoTransactionError("proxy node info rollback failed");
-    }
-    throw error;
   }
 }

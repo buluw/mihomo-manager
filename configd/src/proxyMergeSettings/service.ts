@@ -153,30 +153,40 @@ export class ProxyMergeSettingsService {
   }
 
   save(input: ProxyMergeSettingsInput): Promise<ProxyMergeSettings> {
+    const validated = this.validate(input);
+    return this.writeQueue.enqueue(() => this.publish(validated));
+  }
+
+  private validate(input: ProxyMergeSettingsInput) {
     if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 0) invalid();
-    const validated = parseSettings({
+    return parseSettings({
       schemaVersion: 1,
       version: input.expectedVersion,
       groups: input.groups,
       exclusions: input.exclusions,
     });
-    return this.writeQueue.enqueue(async () => {
-      const current = await this.read();
-      if (current.version !== input.expectedVersion) {
-        throw new ProxyMergeSettingsConflictError("proxy merge settings version conflict");
-      }
-      const next: ProxyMergeSettings = { ...validated, version: current.version + 1 };
-      const directory = dirname(this.options.statePath);
-      await mkdir(directory, { recursive: true });
-      const temporary = join(directory, `.${basename(this.options.statePath)}.${randomBytes(8).toString("hex")}.tmp`);
-      try {
-        await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-        await this.options.beforeRename?.();
-        await rename(temporary, this.options.statePath);
-      } finally {
-        await unlink(temporary).catch(() => undefined);
-      }
-      return next;
-    });
+  }
+
+  saveUnqueued(input: ProxyMergeSettingsInput) {
+    return this.publish(this.validate(input));
+  }
+
+  private async publish(validated: ProxyMergeSettings) {
+    const current = await this.read();
+    if (current.version !== validated.version) {
+      throw new ProxyMergeSettingsConflictError("proxy merge settings version conflict");
+    }
+    const next: ProxyMergeSettings = { ...validated, version: current.version + 1 };
+    const directory = dirname(this.options.statePath);
+    await mkdir(directory, { recursive: true });
+    const temporary = join(directory, `.${basename(this.options.statePath)}.${randomBytes(8).toString("hex")}.tmp`);
+    try {
+      await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      await this.options.beforeRename?.();
+      await rename(temporary, this.options.statePath);
+    } finally {
+      await unlink(temporary).catch(() => undefined);
+    }
+    return next;
   }
 }

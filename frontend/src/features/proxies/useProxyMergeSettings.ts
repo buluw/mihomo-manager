@@ -118,6 +118,7 @@ export function useProxyMergeSettings() {
 
   return {
     settings,
+    refresh: load,
     draft,
     setDraft: updateDraft,
     open,

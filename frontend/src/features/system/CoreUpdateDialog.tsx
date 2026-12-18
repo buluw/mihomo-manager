@@ -22,8 +22,8 @@ const phases = { idle: "等待准备", checking: "查询官方稳定版", downlo
   "rolled-back": "启动失败，已自动回退", failed: "操作失败" }
 type Confirmation = { action: "install" | "rollback"; version: string; sha256: string; verification?: "official" | "local" }
 
-export function CoreUpdateCard({ active, settings, disabled, onRefresh, onBusyChange }: {
-  active: boolean; settings: DownloadSettings; disabled: boolean
+export function CoreUpdateCard({ active, coreStopped, settings, disabled, onRefresh, onBusyChange }: {
+  active: boolean; coreStopped: boolean; settings: DownloadSettings; disabled: boolean
   onRefresh: () => Promise<void>; onBusyChange: (busy: boolean) => void
 }) {
   const { state, busy, error, readError, run, refresh } = useCoreUpdate({ active, onRefresh, onBusyChange })
@@ -99,10 +99,11 @@ export function CoreUpdateCard({ active, settings, disabled, onRefresh, onBusyCh
       {confirmation ? <Alert>
         <AlertTitle>{confirmation.action === "install" ? "安装 " : "回退到 "}{confirmation.version}？</AlertTitle>
         <AlertDescription className="gap-3">
-          {confirmation.action === "install" ? <>
-            <p>{confirmation.verification === "official" ? "已核对官方 SHA256。" : "此文件由你提供，未核对官方摘要。"}</p>
-            <p>安装会重启 Core，代理连接将短暂中断；启动失败将自动恢复切换前版本。</p>
-          </> : <p>使用本地上一可用版本并重启 Core，代理连接将短暂中断，随后确认核心恢复。</p>}
+          {confirmation.action === "install" && <p>{confirmation.verification === "official" ? "已核对官方 SHA256。" : "此文件由你提供，未核对官方摘要。"}</p>}
+          <p>{coreStopped ? "Core 已关闭，本次" + (confirmation.action === "install" ? "安装" : "回退") + "会启动 Core。"
+            : "切换版本会重新启动 Core，运行中的代理连接将短暂中断。"}
+            {confirmation.action === "install" && "启动失败将自动恢复切换前版本。"}
+          </p>
           {!confirmationValid && <p>文件状态已变化或暂不可确认，请取消后重新读取状态。</p>}
           <div className={updateActionsClassName}>
             <Button variant="outline" size="lg" className={updateButtonClassName} onClick={() => setConfirmation(null)}>取消</Button>

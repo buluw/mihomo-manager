@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 const states = ["active", "inactive", "activating", "deactivating", "failed", "unknown"] as const;
 const failures = ["exit-code", "signal", "core-dump", "timeout", "start-limit-hit", "resources", "watchdog", "protocol"] as const;
-export type CoreAction = "start" | "restart";
+export type CoreAction = "start" | "restart" | "stop";
 export interface CoreServiceState {
   state: typeof states[number];
   running: boolean;
@@ -38,7 +38,7 @@ export class CoreControlError extends Error {
 }
 
 export function controlCoreService(action: CoreAction, socketPath = "/run/mihomo-manager-core-control.sock"): Promise<void> {
-  if (action !== "start" && action !== "restart") return Promise.reject(new CoreControlError("core_action_failed"));
+  if (action !== "start" && action !== "restart" && action !== "stop") return Promise.reject(new CoreControlError("core_action_failed"));
   return sendControl(action, socketPath).then(() => {});
 }
 

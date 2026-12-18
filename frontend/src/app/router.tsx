@@ -1,5 +1,5 @@
 import type { ComponentType, ReactNode } from "react";
-import { createBrowserRouter, Navigate, useOutletContext } from "react-router";
+import { createBrowserRouter, Link, Navigate, useOutletContext } from "react-router";
 
 import AppShell, { type AppOutletContext } from "@/app/AppShell";
 import {
@@ -9,6 +9,7 @@ import {
 } from "@/app/navigation";
 import { PageRefreshProvider } from "@/app/pageRefresh";
 import { UiStateProvider } from "@/app/state/UiStateProvider";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Toaster } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -53,7 +54,10 @@ type StatusPage = ComponentType<
 >;
 
 function NotifyRoute({ Page }: { Page: NotifyPage }) {
-  const { notify } = useOutletContext<AppOutletContext>();
+  const { notify, status } = useOutletContext<AppOutletContext>();
+  if (status?.coreStopped && (Page === Connections || Page === Proxies)) {
+    return <div className="p-4"><Alert><AlertDescription>Core 已停止。请前往<Link to="/settings">设置 → 常规</Link>启动核心服务。</AlertDescription></Alert></div>;
+  }
   return <Page notify={notify} />;
 }
 

@@ -29,12 +29,13 @@ test("restricted control sends only one fixed action and handles busy/unavailabl
   await new Promise<void>(resolve => server.listen(path, resolve));
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   await controlCoreService("start", path);
+  await controlCoreService("stop", path);
   reply = "busy\n";
   await assert.rejects(controlCoreService("restart", path), (error: unknown) => error instanceof CoreControlError && error.code === "core_action_busy");
   reply = "secret error\n";
   await assert.rejects(controlCoreService("restart", path), { message: "core_action_failed" });
-  await assert.rejects(controlCoreService("stop" as "start", path));
-  assert.deepEqual(actions, ["start\n", "restart\n", "restart\n"]);
+  await assert.rejects(controlCoreService("disable" as "start", path));
+  assert.deepEqual(actions, ["start\n", "stop\n", "restart\n", "restart\n"]);
   await assert.rejects(controlCoreService("start", join(directory, "missing.sock")), { message: "core_control_unavailable" });
 });
 
@@ -47,7 +48,7 @@ test("HTTP recovery is restricted, remains available when stopped, and serialize
   const started = new Promise<void>(resolve => { entered = resolve; });
   const server = createSysinfoServer(async () => [], {
     read: async () => state,
-    control: async () => { controls++; if (fail) throw new Error("secret process details"); entered(); await new Promise<void>(resolve => { release = resolve; }); },
+    control: async action => { controls++; if (fail) throw new Error("secret process details"); if (action === "stop") return; entered(); await new Promise<void>(resolve => { release = resolve; }); },
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
@@ -58,11 +59,17 @@ test("HTTP recovery is restricted, remains available when stopped, and serialize
   await started;
   assert.equal((await (await fetch(url + "/core")).json()).busy, true);
   assert.equal((await fetch(url + "/core/restart", { method: "POST" })).status, 409);
+  assert.equal((await fetch(url + "/core/stop", { method: "POST" })).status, 409);
   release(); assert.equal((await first).status, 200); assert.equal(controls, 1);
-  assert.equal((await fetch(url + "/core/stop", { method: "POST" })).status, 404);
+  assert.equal((await fetch(url + "/core/stop", { method: "POST", body: "x" })).status, 400);
+  assert.equal((await fetch(url + "/core/stop")).status, 405);
+  assert.equal((await fetch(url + "/core/stop?unit=x", { method: "POST" })).status, 404);
   assert.equal((await fetch(url + "/core/start", { method: "POST", body: '{"service":"ssh"}' })).status, 400);
   assert.equal((await fetch(url + "/core/start")).status, 405);
   assert.equal(controls, 1);
+  assert.deepEqual(await (await fetch(url + "/core/stop", { method: "POST" })).json(), { ...state, busy: false });
+  state.running = true;
+  assert.equal((await fetch(url + "/core/stop", { method: "POST" })).status, 503);
   fail = true;
   const failure = await fetch(url + "/core/restart", { method: "POST" });
   assert.equal(failure.status, 503);

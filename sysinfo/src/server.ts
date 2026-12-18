@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { readInterfaces } from "./interfaces.js";
-import { CoreControlError, controlCoreService, readCoreService, type CoreAction } from "./coreService.js";
+import { CoreControlError, controlCoreService, readCoreService } from "./coreService.js";
 import type { CoreUpdates } from "./coreUpdate.js";
 import { readProjectResources } from "./resources.js";
 import type { AccessGateway } from "./access/http.js";
@@ -29,8 +29,9 @@ export function createSysinfoServer(read = readInterfaces, core = { read: readCo
       } catch { response.writeHead(503).end(JSON.stringify({ error: "resources_unavailable" })); }
       return;
     }
-    if (updates && request.url?.startsWith("/core/update")) { await updates.handle(request, response, async () => busy || await webUiBusy()); return; }
-    const action = request.url === "/core/start" ? "start" : request.url === "/core/restart" ? "restart" : null;
+    if (updates && request.url?.startsWith("/core/update")) { await updates.handle(request, response, webUiBusy, () => busy); return; }
+    const action = request.url === "/core/start" ? "start" : request.url === "/core/restart" ? "restart"
+      : request.url === "/core/stop" ? "stop" : null;
     if (request.url === "/core" || action) {
       const method = action ? "POST" : "GET";
       if (request.method !== method) {
@@ -51,11 +52,14 @@ export function createSysinfoServer(read = readInterfaces, core = { read: readCo
         request.resume();
         return;
       }
-      if (busy || updates?.busy || await webUiBusy()) { response.writeHead(409).end(JSON.stringify({ error: "core_action_busy" })); return; }
+      if (await webUiBusy() || busy || updates?.busy) { response.writeHead(409).end(JSON.stringify({ error: "core_action_busy" })); return; }
       busy = true;
       try {
-        await core.control(action as CoreAction);
+        await core.control(action);
         const state = await core.read();
+        if (action === "stop" && (state.state !== "inactive" || state.running || state.failure)) {
+          throw new CoreControlError("core_action_failed");
+        }
         response.writeHead(200).end(JSON.stringify({ ...state, busy: false }));
       } catch (error) {
         const code = error instanceof CoreControlError ? error.code : "core_action_failed";

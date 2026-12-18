@@ -2,11 +2,20 @@ import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
 import { ProxyDelayButton } from "./ProxyDelayButton"
-import { ProxyNodeDetails, type ProxyNodeDetailsProps } from "./ProxyNodeDetails"
-import { ProxyProtocolPicker } from "./ProxyProtocolPicker"
-import { canSwitchProxyCardProtocol, proxyCardDisplayLabel, proxyProtocolDisplayName, proxyRegionDisplayLabel, type ProxyCardModel } from "./proxyLogic"
+import { ProxyDetailsButton } from "./ProxyNodeDetails"
+import type { Json } from "@/shared/types"
+import { ProxyProtocolPicker, type ProxyProtocolOption } from "./ProxyProtocolPicker"
+import { canSwitchProxyCardProtocol, proxyCardDisplayLabel, proxyProtocolDisplayName, proxyRegionDisplayLabel, type ProxyCardModel, type ProxyDelaySample } from "./proxyLogic"
 
-export type ProxyNodeViewProps = Omit<ProxyNodeDetailsProps, "label"> & {
+export type ProxyNodeViewProps = {
+  name: string
+  node: Json
+  delay: number | null
+  testedAt: number
+  failure?: ProxyDelaySample["failure"]
+  country: string | null
+  options: ProxyProtocolOption[]
+  onDetails: () => void
   card: ProxyCardModel
   selected: boolean
   testing: boolean
@@ -19,7 +28,7 @@ export type ProxyNodeViewProps = Omit<ProxyNodeDetailsProps, "label"> & {
 }
 
 export function ProxyNodeCard({ name, card, node, selected, delay, testedAt, testing, queued, failure, testingDisabled, country, countryCode,
-  options, identifyingCountries, loading, onSelect, onChoose, onTest, onIdentifyCountries, onRefresh }: ProxyNodeViewProps) {
+  options, onSelect, onChoose, onTest, onDetails }: ProxyNodeViewProps) {
   const label = proxyCardDisplayLabel(card, name)
   const regionLabel = proxyRegionDisplayLabel(country)
   const region = countryCode && regionLabel.startsWith(countryCode + " · ") ? regionLabel.slice(countryCode.length + 3) : regionLabel
@@ -37,8 +46,7 @@ export function ProxyNodeCard({ name, card, node, selected, delay, testedAt, tes
       </CardDescription>
       <CardTitle className="col-span-full col-start-1 row-start-2 flex min-w-0 items-center gap-1.5 text-[15px] leading-[22px] font-semibold md:text-base md:leading-6" title={label}><span className="truncate">{label}</span></CardTitle>
       <CardAction className="pointer-events-auto col-start-2 row-span-1 row-start-1 self-center">
-        <ProxyNodeDetails name={name} label={label} node={node} delay={delay} testedAt={testedAt} failure={failure} country={country} options={options}
-          identifyingCountries={identifyingCountries} loading={loading} onIdentifyCountries={onIdentifyCountries} onRefresh={onRefresh} cardStyle />
+        <ProxyDetailsButton label={label} onOpen={onDetails} cardStyle />
       </CardAction>
     </CardHeader>
     <CardContent className="pointer-events-none relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-0.5 px-3.5 md:gap-1.5 md:px-4.5">

@@ -225,7 +225,7 @@ export class CoreUpdates {
     await rm(join(this.directory, "download"), { force: true });
     this.phase = "ready";
   }
-  async handle(request: IncomingMessage, response: ServerResponse, serviceBusy: boolean | (() => Promise<boolean>)) {
+  async handle(request: IncomingMessage, response: ServerResponse, serviceBusy: boolean | (() => Promise<boolean>), controlBusy = () => false) {
     const blocked = () => typeof serviceBusy === "function" ? serviceBusy() : Promise.resolve(serviceBusy);
     const send = (status: number, body: unknown) => response.writeHead(status).end(JSON.stringify(body));
     try {
@@ -233,7 +233,7 @@ export class CoreUpdates {
       if (path === "/core/update" && request.method === "GET") { send(200, await this.status()); return; }
       if (request.method !== "POST") { send(405, { error: "method_not_allowed" }); return; }
       // The external query yields; recheck local ownership before changing task state.
-      if (this.busy || await blocked() || this.busy) { request.resume(); send(409, { error: "core_action_busy" }); return; }
+      if (this.busy || await blocked() || this.busy || controlBusy()) { request.resume(); send(409, { error: "core_action_busy" }); return; }
       if (path === "/core/update/upload") {
         const owner = this.uploadOwner = Symbol();
         this.busy = true; this.phase = "uploading"; this.error = null; this.source = "upload"; this.route = null; this.bytes = 0;
@@ -264,7 +264,7 @@ export class CoreUpdates {
       let bytes = 0; const chunks: Buffer[] = [];
       for await (const chunk of request) { bytes += chunk.length; if (bytes > 16384) fail("invalid_request"); chunks.push(chunk); }
       const body = bytes ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-      if (this.busy || await blocked() || this.busy) fail("core_action_busy");
+      if (this.busy || await blocked() || this.busy || controlBusy()) fail("core_action_busy");
       if (path === "/core/update/check") {
         this.route = body.mode; this.source = null; this.bytes = 0; this.total = null;
         this.start("checking", async () => { await this.check(body); this.phase = this.candidate ? "ready" : "idle"; });
@@ -290,8 +290,15 @@ export class CoreUpdates {
           if (outcome === "rolled_back") this.error = "startup_failed_restored";
         });
       } else if (path === "/core/update/rollback") {
-        const previous = await this.dependencies.probeBinary(this.binary + ".previous").catch(() => null);
-        if (!previous || previous.sha256 !== body.sha256) fail("previous_unavailable");
+        // Reserve the same slot as install before the first asynchronous version check.
+        this.busy = true;
+        try {
+          const previous = await this.dependencies.probeBinary(this.binary + ".previous").catch(() => null);
+          if (!previous || previous.sha256 !== body.sha256) fail("previous_unavailable");
+        } finally {
+          // start() takes over synchronously on success.
+          this.busy = false;
+        }
         this.source = null; this.route = null; this.bytes = 0; this.total = null;
         this.start("rolling-back", async () => {
           const outcome = await this.dependencies.controlCoreUpdate("rollback").finally(() => this.invalidateProbeCache());

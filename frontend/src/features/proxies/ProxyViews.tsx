@@ -40,13 +40,13 @@ const PROXY_GROUP_LABELS: Record<string, string> = { Selector: "手动选择", U
 
 import { ProxyProtocolPicker } from "./ProxyProtocolPicker";
 import { ProxyNodeCard, type ProxyNodeViewProps } from "./ProxyNodeCard";
-import { ProxyNodeDetails } from "./ProxyNodeDetails";
+import { ProxyDetailsButton } from "./ProxyNodeDetails";
 import { ProxyDelayButton } from "./ProxyDelayButton";
 import { ProxySortMenu } from "./ProxySortMenu";
 import type { ProxyDelayPhase } from "./proxyDelayScheduler";
 
 function ProxyNodeRow({ name, card, node, selected, delay, testedAt, testing, queued, failure, testingDisabled, country, countryCode,
-  options, identifyingCountries, loading, onSelect, onChoose, onTest, onIdentifyCountries, onRefresh }: ProxyNodeViewProps) {
+  options, onSelect, onChoose, onTest, onDetails }: ProxyNodeViewProps) {
   const triggerSelection = () => !selected && onSelect()
   const protocol = proxyProtocolDisplayName(options.find(option => option.name === name)?.protocol || String(node.type || "未知"))
   const displayLabel = proxyCardDisplayLabel(card, name)
@@ -56,8 +56,7 @@ function ProxyNodeRow({ name, card, node, selected, delay, testedAt, testing, qu
         if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); triggerSelection() }
       }}
       className={cn("grid min-h-16 min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_68px] grid-rows-2 items-center gap-x-2 gap-y-1 rounded-md px-3 py-2 text-sm transition-colors hover:bg-accent/45 focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none focus-visible:ring-inset active:bg-accent/65 sm:grid-rows-1 sm:py-3", PROXY_DESKTOP_GRID)}>
-      <ProxyNodeDetails name={name} label={displayLabel} node={node} delay={delay} testedAt={testedAt} failure={failure} country={country} options={options}
-        identifyingCountries={identifyingCountries} loading={loading} onIdentifyCountries={onIdentifyCountries} onRefresh={onRefresh}
+      <ProxyDetailsButton label={displayLabel} onOpen={onDetails}
         className="col-start-2 row-start-1 justify-self-end self-center sm:col-start-1 sm:justify-self-start" />
       <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 self-center sm:col-start-2"><span className="truncate text-sm font-medium" title={displayLabel}>{displayLabel}</span></div>
       <div className="col-start-1 row-start-2 flex min-w-0 items-center gap-2 sm:contents">
@@ -158,7 +157,7 @@ export function ProxyNodeList({
   onTestNode,
   onTestCard,
   onIdentifyCountries,
-  onRefresh,
+  onViewNode,
   onOpenMergeSettings,
   onOpenNodeInfo,
   nodeInfoAvailable,
@@ -188,7 +187,7 @@ export function ProxyNodeList({
   onTestNode: (name: string) => void;
   onTestCard: (card: ProxyCardModel) => void;
   onIdentifyCountries: () => void;
-  onRefresh: () => void;
+  onViewNode: (card: ProxyCardModel, name: string) => void;
   onOpenMergeSettings: () => void;
   onOpenNodeInfo: () => void;
   nodeInfoAvailable: boolean;
@@ -294,8 +293,6 @@ export function ProxyNodeList({
                 country={proxyCardRegion(name, providerByNode, addresses, nodeSettings)}
                 countryCode={proxyCardRegion(name, providerByNode, addresses, nodeSettings, "code")}
                 options={options}
-                identifyingCountries={identifyingCountries}
-                loading={loading}
                 onSelect={() => onSelect(
                   groupName,
                   name,
@@ -303,8 +300,7 @@ export function ProxyNodeList({
                 )}
                 onChoose={(next) => onSelect(groupName, next, preferenceKey)}
                 onTest={() => card.grouped ? onTestCard(card) : onTestNode(name)}
-                onIdentifyCountries={onIdentifyCountries}
-                onRefresh={onRefresh}
+                onDetails={() => onViewNode(card, name)}
               />
             );
           })}

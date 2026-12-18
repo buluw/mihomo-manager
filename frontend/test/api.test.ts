@@ -97,7 +97,8 @@ test("proxy node settings use fixed configd paths and never call Controller", as
     await readProxyNodeSettings();
     await saveProxyNodeSettings({ schemaVersion: 1, version: 1, regions: [] });
     await saveProxyNodeInfo({
-      configName: "fixture.yaml", content: "proxies: []\n", expectedSha256: "a".repeat(64), settingsVersion: 1,
+      configName: "fixture.yaml", expectedSha256: "a".repeat(64), expectedVersion: 1,
+      expectedLoadVersion: 3, expectedMergeVersion: 2, server: "edge.example.test",
       from: { provider: "", name: "old" }, to: { provider: "", name: "new" }, region: "Region",
     });
     assert.deepEqual(requests.map((entry) => [entry.url, entry.init?.method ?? "GET"]), [
@@ -108,6 +109,8 @@ test("proxy node settings use fixed configd paths and never call Controller", as
     assert.equal(requests.some((entry) => entry.url.includes("/api/controller")), false);
     const renameBody = JSON.parse(String(requests[2]?.init?.body));
     assert.equal(renameBody.expectedVersion, 1);
+    assert.equal(renameBody.expectedMergeVersion, 2);
+    assert.equal("content" in renameBody, false);
     assert.equal(renameBody.expectedSha256, "a".repeat(64));
   } finally {
     globalThis.fetch = originalFetch;

@@ -25,6 +25,7 @@ export interface WorkspaceOperationContext {
   writeJournal: (journal: WorkspaceJournal | null) => Promise<void>;
   commit: (journal: WorkspaceJournal) => Promise<void>;
   beforePublish?: (() => Promise<void>) | undefined;
+  validateStaged?: (files: ReadonlyArray<WorkspaceFile>) => Promise<void>;
 }
 
 function proof(value: NonNullable<Awaited<ReturnType<typeof readControlledFile>>>): FileProof {
@@ -115,6 +116,7 @@ export async function saveWorkspace(context: WorkspaceOperationContext, source: 
         if (!backup || !sameFileIdentity(before, backup) || backup.sha256 !== before.sha256) throw new ProviderFileConflictError("provider file changed");
       }
     }
+    await context.validateStaged?.(files);
     await context.writeJournal(journal); durable = true;
     await context.beforePublish?.();
     if ((await context.store.read(source.name)).sha256 !== source.sha256) throw new ProviderFileConflictError("configuration changed");

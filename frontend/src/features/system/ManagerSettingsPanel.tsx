@@ -64,7 +64,7 @@ const categories: Array<{ value: string; label: string; groups: SettingGroup[] }
   { value: "dns", label: "DNS", groups: ["dnsEnable", "dnsListen", "dnsNameservers", "dnsEnhancedMode", "dnsFakeIpFilter", "dnsIpv6"] },
   { value: "tun", label: "TUN 与出口", groups: ["tunEnable", "tunStack", "tunAutoRoute", "outboundMode", "tunDnsHijack"] },
   { value: "sniffer", label: "嗅探", groups: ["snifferEnable", "sniffProtocols", "snifferSkipDomain"] },
-  { value: "maintenance", label: "更新与维护", groups: [] },
+  { value: "maintenance", label: "更新", groups: [] },
   { value: "access", label: "访问认证", groups: [] },
 ]
 const interfaceStateLabels: Record<HostNetworkInterface["state"], string> = {
@@ -76,6 +76,8 @@ export function ManagerSettingsPanel({
   notify,
   onRefresh,
   coreVersion,
+  coreService,
+  coreStopped,
   dnsTools,
   maintenance,
   coreBusy,
@@ -86,6 +88,8 @@ export function ManagerSettingsPanel({
   notify: Notify
   onRefresh: () => Promise<void>
   coreVersion?: string
+  coreService: ReactNode
+  coreStopped: boolean
   dnsTools: ReactNode
   maintenance: (active: boolean) => ReactNode
   coreBusy: boolean
@@ -101,7 +105,7 @@ export function ManagerSettingsPanel({
     directDelayValidation, directDelayDisabled, directDelayError, directDelayMessage, savingDirectDelay, patch,
     reset, refreshInterfaces, recoverTun, patchDirectDelay, saveDirectDelay, saveAndApply,
     cancelChanges, cancelDirectDelay, isExplicit, categoryChanged, known, valueStatus,
-  } = useManagerSettings({ notify, onRefresh, coreVersion, coreBusy, onRecoverTun, onApplyingChange })
+  } = useManagerSettings({ notify, onRefresh, coreVersion, coreStopped, coreBusy, onRecoverTun, onApplyingChange })
   const resetButton = (group: SettingGroup, label: string) => <Tooltip><TooltipTrigger render={<span className="inline-flex" />}><Button variant="ghost" size="icon-sm" className="md:size-8" aria-label={`${label}：恢复配置值`} disabled={disabled || !isExplicit(group)} onClick={() => reset(group)}><RotateCcw /></Button></TooltipTrigger><TooltipContent>恢复配置值</TooltipContent></Tooltip>
 
   const saveActions = (
@@ -136,6 +140,7 @@ export function ManagerSettingsPanel({
           {(dirty || pendingApply || message || sourceLoading) && <div role="status" className="text-xs text-muted-foreground">{[dirty ? "有未保存修改" : pendingApply ? "源配置或设置已更新，待应用" : null, sourceLoading ? "正在读取加载来源…" : message].filter(Boolean).join(" · ")}</div>}
           {(error || sourceError || formError) && <Alert variant="destructive"><CircleAlert /><AlertTitle>无法保存并应用</AlertTitle><AlertDescription>{error || sourceError || formError}</AlertDescription></Alert>}
       <TabsContent value="general" keepMounted className="flex flex-col gap-6">
+        {coreService}
         <SettingsGroup title="基础运行">
           <SelectField status={valueStatus.mode} reset={resetButton("mode", "运行模式")} id="manager-mode" label="运行模式" value={form.mode} items={modeItems} disabled={disabled} onChange={(value) => patch({ mode: value as ManagerSettingsForm["mode"] })} />
           <SelectField status={valueStatus.logLevel} reset={resetButton("logLevel", "日志等级")} id="manager-log-level" label="日志等级" value={form.logLevel} items={logLevelItems} disabled={disabled} onChange={(value) => patch({ logLevel: value as ManagerSettingsForm["logLevel"] })} />

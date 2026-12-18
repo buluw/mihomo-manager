@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { ProxyNodeSettingsService } from "../src/proxyNodeSettings/service.ts";
+import { ProxyNodeSettingsConflictError } from "../src/config/errors.ts";
 import { ProxyAddressReader, ProxyAddressSourceError, proxyCountryLookupUrl } from "../src/config/proxyAddresses.ts";
 
 test("country lookup requests localized labels without exposing node data", () => {
@@ -58,6 +60,18 @@ test("single node country recognition uses stable provider identity and returns 
     resolveAddress: async () => "8.8.8.8",
     lookupCountry: async () => ({ countryCode: "JP", country: "Japan", region: "Tokyo" }),
   });
+  const preview = await reader.recognizeCountry({ provider: "fixture", name: "shared" }, undefined, true);
+  assert.ok(preview.previewId);
+  const settings = new ProxyNodeSettingsService({
+    statePath: join(root, "settings.json"),
+    publishPreviewsUnqueued: async ids => reader.publishPreviews(ids, { content: await readFile(configPath, "utf8") }),
+  });
+  const input = { expectedVersion: 0, regions: [], previewIds: [preview.previewId] };
+  await assert.rejects(settings.save({ ...input, expectedVersion: 1 }), ProxyNodeSettingsConflictError);
+  assert.deepEqual((await reader.read()).countries, {});
+  await assert.rejects(reader.publishPreviews(input.previewIds, { content: "proxies: []" }), ProxyAddressSourceError);
+  await settings.save(input);
+  assert.equal((await reader.read()).countries["edge.example.test"]?.countryCode, "JP");
   const result = await reader.recognizeCountry({ provider: "fixture", name: "shared" });
   assert.deepEqual({ countryCode: result.countryCode, country: result.country, region: result.region }, {
     countryCode: "JP", country: "Japan", region: "Tokyo",
@@ -256,4 +270,20 @@ test("batch recognition distinguishes an empty source from failed external looku
   assert.equal(failed.recognized, 0);
   assert.equal(failed.failed, 1);
   assert.equal(lookups, 1);
+});
+
+test("node IP uses the selected server, handles lookup failures and keeps the region cache untouched", async () => {
+  const root = await mkdtemp(join(tmpdir(), "mihomo-address-"));
+  const reader = new ProxyAddressReader({
+    readSource: async () => ({ source: { name: "fixture.yaml", sha256: "test", generatedVersion: "test", loadVersion: 3 },
+      content: "proxies: [{ name: a, server: edge.example.test }, { name: b, server: '::1' }, { name: c, server: missing.example.test }]" }),
+    dataDir: root, providerDir: join(root, "providers"), countryCachePath: join(root, "countries.json"),
+    resolveAddress: async host => { if (host !== "edge.example.test") throw new Error(); return "192.0.2.8"; },
+  });
+  const resolve = (name: string, version = 3) => reader.resolveNodeAddress({ provider: "default", name }, version);
+  assert.equal((await resolve("a")).ip, "192.0.2.8");
+  assert.equal((await resolve("b")).ip, "::1");
+  assert.equal((await resolve("c")).ip, null);
+  await assert.rejects(resolve("a", 4), ProxyAddressSourceError);
+  assert.deepEqual((await reader.read()).countries, {});
 });

@@ -40,10 +40,11 @@ import {
 import { observeTun, outboundInterfaces, tunRuntimeFromConfig, type TunObservation } from "./tunRecovery";
 import { assertManagerSettingsTarget, managerSettingsTarget } from "./managerSettingsTarget";
 
-export function useManagerSettings({ notify, onRefresh, coreVersion, coreBusy, onRecoverTun, onApplyingChange }: {
+export function useManagerSettings({ notify, onRefresh, coreVersion, coreStopped, coreBusy, onRecoverTun, onApplyingChange }: {
   notify: Notify
   onRefresh: () => Promise<void>
   coreVersion?: string
+  coreStopped: boolean
   coreBusy: boolean
   onRecoverTun: (devices: string[]) => Promise<TunObservation | null>
   onApplyingChange: (busy: boolean) => void
@@ -135,24 +136,24 @@ export function useManagerSettings({ notify, onRefresh, coreVersion, coreBusy, o
     setRuntimeValuesLabel("正在读取 Core 当前值")
     if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs))
     if (request.signal.aborted) return
-    const [listed, runtime] = await Promise.allSettled([readNetworkInterfaces(request.signal), controllerApi("/configs", { signal: request.signal })])
+    const [listed, runtime] = await Promise.allSettled([readNetworkInterfaces(request.signal), coreStopped ? null : controllerApi("/configs", { signal: request.signal })])
     if (request.signal.aborted) return
     setRuntimeValues(runtime.status === "fulfilled" ? runtime.value : null)
-    setRuntimeValuesLabel(runtime.status === "fulfilled" ? "当前值仅为 Controller 运行参考" : "Core 当前值读取失败；缺项继续跟随 Core")
+    setRuntimeValuesLabel(coreStopped ? "Core 已停止，当前值暂不可用" : runtime.status === "fulfilled" ? "当前值仅为 Controller 运行参考" : "Core 当前值读取失败；缺项继续跟随 Core")
     if (listed.status === "fulfilled") setInterfaces(listed.value)
     else {
       setInterfaces([])
       setInterfacesError("网卡列表读取失败，仍可手动填写网卡名称")
     }
-    if (listed.status === "fulfilled" && runtime.status === "fulfilled") {
+    if (listed.status === "fulfilled" && runtime.status === "fulfilled" && runtime.value) {
       try {
         const observation = observeTun(tunRuntimeFromConfig(runtime.value), listed.value, tunDevices.current)
         tunDevices.current = [...new Set([observation.device, ...observation.remainingDevices])]
         setTun(observation)
       } catch { setTunError("TUN 运行状态无法确认，请重新读取") }
-    } else setTunError("TUN 状态或网卡读取失败，无法确认设备是否释放；请重新读取")
+    } else if (!coreStopped) setTunError("TUN 状态或网卡读取失败，无法确认设备是否释放；请重新读取")
     setInterfacesLoading(false)
-  }, [])
+  }, [coreStopped])
   useEffect(() => {
     void refreshInterfaces()
     return () => tunRequest.current?.abort()

@@ -8,13 +8,13 @@ import { ProxyMergeSettingsDialog } from "./ProxyMergeSettingsDialog";
 import { ProxyNodeInfoDialog } from "./ProxyNodeInfoDialog";
 import { ProxyGroupList, ProxyNodeList } from "./ProxyViews";
 import {
+  actualProxyLeafName,
   buildProxyCards,
   displayedProxyDelay,
   displayedProxyDelaySample,
   listProxyGroups,
   proxyCardPreferenceKey,
   proxyDelayTarget,
-  proxyNodeInfoTarget,
   selectedProxyCardNode,
   sortProxyCards,
   type ProxyCardModel,
@@ -22,7 +22,6 @@ import {
   type ProxySortKey,
 } from "./proxyLogic";
 import { availableProxyNodes } from "./proxyMergeSettings";
-import { proxyIdentityKey } from "./proxyMergeSettings";
 import { ProxySelectionCoordinator } from "./proxySelectionCoordinator";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -55,14 +54,8 @@ export function Proxies({ notify }: { notify: Notify }) {
     [runtime.data, runtime.providerByNode],
   );
   const group = groups.find((item) => item.name === selectedGroup) || groups[0];
-  const currentNode = useMemo(() => proxyNodeInfoTarget(
-    runtime.data,
-    String(group?.name || ""),
-    runtime.providerByNode,
-    availableNodes,
-    runtime.ambiguousProviderNodes,
-  ), [availableNodes, group?.name, runtime.ambiguousProviderNodes, runtime.data, runtime.providerByNode]);
-  const nodeInfo = useProxyNodeInfo(availableNodes, runtime.addresses, runtime.refreshAddresses);
+  const currentNode = actualProxyLeafName(runtime.data, String(group?.name || ""));
+  const nodeInfo = useProxyNodeInfo(availableNodes, runtime, notify, mergeSettings.refresh);
   const configSwitcher = useProxyConfigSwitcher(notify, runtime.load);
 
   useEffect(() => {
@@ -155,9 +148,11 @@ export function Proxies({ notify }: { notify: Notify }) {
       setSortDirection("asc");
     }
   };
-  const openNodeInfo = useCallback(() => {
-    if (currentNode) nodeInfo.openForIdentity(proxyIdentityKey(currentNode));
-  }, [currentNode, nodeInfo]);
+  const openNodeInfo = () => {
+    if (!currentNode) return;
+    const card = cards.find(item => item.members.some(member => member.name === currentNode));
+    nodeInfo.show(currentNode, card);
+  };
 
   return (
     <div className="grid h-full min-h-0 min-w-0 grid-rows-[minmax(0,1fr)] gap-3 p-4 lg:grid-rows-[auto_minmax(0,1fr)]">
@@ -210,10 +205,10 @@ export function Proxies({ notify }: { notify: Notify }) {
               onTestNode={(name) => void actions.testNode(name)}
               onTestCard={(card) => void actions.testCard(card)}
               onIdentifyCountries={() => void actions.identifyCountries()}
-              onRefresh={() => void runtime.load()}
+              onViewNode={(card, name) => nodeInfo.show(name, card)}
               onOpenMergeSettings={() => mergeSettings.changeOpen(true)}
               onOpenNodeInfo={openNodeInfo}
-              nodeInfoAvailable={Boolean(currentNode)}
+              nodeInfoAvailable={Boolean(currentNode) && runtime.nodesState === "ready" && !Object.keys(selectionCoordinator.pendingSelections()).length}
               nodeSettings={nodeInfo.settings}
             />
           }
@@ -234,7 +229,7 @@ export function Proxies({ notify }: { notify: Notify }) {
         error={mergeSettings.error}
         onSave={() => void mergeSettings.save()}
       />
-      <ProxyNodeInfoDialog workspace={nodeInfo} />
+      <ProxyNodeInfoDialog workspace={nodeInfo} delaySampleFor={delaySampleFor} />
     </div>
   );
 }

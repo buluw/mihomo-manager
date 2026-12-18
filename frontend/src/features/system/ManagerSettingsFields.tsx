@@ -16,7 +16,7 @@ export const booleanItems = [{ value: "enabled", label: "启用" }, { value: "di
 export const settingRowClassName = "relative grid min-h-16 grid-cols-[minmax(0,1fr)_minmax(104px,47%)_44px] items-center gap-x-1.5 gap-y-2 px-3 py-2.5 md:min-h-[66px] md:grid-cols-[180px_minmax(0,1fr)_32px] md:gap-x-2.5 md:px-4 md:py-3 [&+&]:border-t"
 export const settingLabelClassName = "min-w-0 text-[13px] leading-relaxed wrap-anywhere"
 export const settingDetailClassName = "col-span-3 text-xs"
-export const settingActionsClassName = "max-md:[&_button[data-slot]]:min-w-20 max-md:[&_button[data-slot]]:gap-1.5 max-md:[&_button[data-slot]]:px-3"
+export const settingActionsClassName = "max-md:[&_button[data-slot=button]]:min-w-20 max-md:[&_button[data-slot=button]]:gap-1.5 max-md:[&_button[data-slot=button]]:px-3"
 
 export function SettingsGroup({ title, children, description }: { title: string; children: ReactNode; description?: ReactNode }) {
   return <FieldSet className="min-w-0 gap-2" data-slot="settings-group">

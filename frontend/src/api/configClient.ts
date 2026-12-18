@@ -837,12 +837,18 @@ export function refreshProxyCountries(signal?: AbortSignal, expectedLoadVersion?
   );
 }
 
+export function resolveProxyNodeAddress(identity: ProxyNodeIdentity, expectedLoadVersion: number, signal: AbortSignal) {
+  return configApi<{ address: string; ip: string | null }>("/proxy-addresses/address", {
+    method: "POST", signal, body: JSON.stringify({ provider: identity.provider, name: identity.name, expectedLoadVersion }),
+  });
+}
+
 export function recognizeProxyNodeCountry(identity: ProxyNodeIdentity, signal?: AbortSignal, expectedLoadVersion?: number) {
-  return configApi<ProxyCountry>(
+  return configApi<ProxyCountry & { previewId: string }>(
     "/proxy-addresses/country",
     {
       method: "POST",
-      body: JSON.stringify({ ...identity, expectedLoadVersion }),
+      body: JSON.stringify({ provider: identity.provider, name: identity.name, expectedLoadVersion, preview: true }),
       ...(signal ? { signal } : {}),
     },
     LONG_OPERATION_TIMEOUT_MS,
@@ -874,40 +880,37 @@ export function readProxyNodeSettings(signal?: AbortSignal) {
   );
 }
 
-export function saveProxyNodeSettings(settings: ProxyNodeSettings) {
+export function saveProxyNodeSettings(settings: ProxyNodeSettings, previewIds: string[] = [], signal?: AbortSignal) {
   return configApi<ProxyNodeSettings>("/proxy-node-settings", {
     method: "PUT",
+    signal,
     body: JSON.stringify({
       expectedVersion: settings.version,
       regions: settings.regions,
+      ...(previewIds.length ? { previewIds } : {}),
     }),
   });
 }
 
-export function saveProxyNodeInfo(input: {
-  configName: string;
-  content: string;
-  expectedSha256: string;
-  settingsVersion: number;
-  from: ProxyNodeIdentity;
-  to: ProxyNodeIdentity;
-  region: string | null;
-}) {
-  return configApi<{ config: ConfigSnapshot; settings: ProxyNodeSettings }>(
-    "/proxy-node-settings/rename",
-    {
-      method: "PUT",
-      body: JSON.stringify({
-        configName: input.configName,
-        content: input.content,
-        expectedSha256: input.expectedSha256,
-        expectedVersion: input.settingsVersion,
-        from: input.from,
-        to: input.to,
-        region: input.region,
-      }),
-    },
-    LONG_OPERATION_TIMEOUT_MS,
+export type ProxyNodeSelection = {
+  configName: string; expectedLoadVersion: number; from: ProxyNodeIdentity; server: string;
+};
+export type ProxyRenameTarget = {
+  expectedSha256: string; expectedMergeVersion: number; fileName?: string; expectedFileSha256?: string;
+};
+
+export function readProxyRenameTarget(input: ProxyNodeSelection, signal: AbortSignal) {
+  return configApi<ProxyRenameTarget>("/proxy-node-settings/target", {
+    method: "POST", signal, body: JSON.stringify(input),
+  });
+}
+
+export function saveProxyNodeInfo(input: ProxyNodeSelection & ProxyRenameTarget & {
+  expectedVersion: number; to: ProxyNodeIdentity; region: string | null;
+}, signal?: AbortSignal) {
+  return configApi<{ config: Pick<ConfigSnapshot, "name" | "sha256">; file?: { name: string; sha256: string };
+    settings: ProxyNodeSettings; merge: ProxyMergeSettings }>(
+    "/proxy-node-settings/rename", { method: "PUT", signal, body: JSON.stringify(input) }, LONG_OPERATION_TIMEOUT_MS,
   );
 }
 

@@ -76,7 +76,7 @@ export function ResponsiveNavigation({
       ? "Core 检测中"
       : online
         ? "Core 运行中"
-        : "Core 未连接";
+        : status?.coreStopped ? "Core 已停止" : "Core 未连接";
   const versionLabel = String(status?.version || "-").split(" ")[0];
   const isDark = resolvedTheme === "dark";
   const toggleTheme = () => setTheme(isDark ? "light" : "dark");

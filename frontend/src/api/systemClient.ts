@@ -87,7 +87,9 @@ export async function readProjectResources(signal?: AbortSignal, refreshDisks = 
   } catch { throw new SystemError("resources_invalid_response", response.status); }
 }
 
-async function coreRequest(action?: "start" | "restart", signal?: AbortSignal): Promise<CoreServiceStatus> {
+export type CoreAction = "start" | "restart" | "stop";
+
+async function coreRequest(action?: CoreAction, signal?: AbortSignal): Promise<CoreServiceStatus> {
   let response: Response;
   try {
     const timeout = action ? 35_000 : 6_000;
@@ -108,11 +110,14 @@ async function coreRequest(action?: "start" | "restart", signal?: AbortSignal): 
   if (!value || typeof value !== "object") throw new SystemError("core_status_invalid_response", response.status);
   if (!["active", "inactive", "activating", "deactivating", "failed", "unknown"].includes(value.state) ||
       typeof value.running !== "boolean" || typeof value.busy !== "boolean") throw new SystemError("core_status_invalid_response", response.status);
+  if (action === "stop" && (value.state !== "inactive" || value.running || value.failure)) {
+    throw new SystemError("core_action_unconfirmed", response.status);
+  }
   return value;
 }
 
 export const readCoreServiceStatus = (signal?: AbortSignal) => coreRequest(undefined, signal);
-export const operateCoreService = (action: "start" | "restart", signal?: AbortSignal) => coreRequest(action, signal);
+export const operateCoreService = (action: CoreAction, signal?: AbortSignal) => coreRequest(action, signal);
 
 export type CoreDownloadRoute = { mode: "direct" | "core" | "external"; proxy?: string };
 export type CoreDownloadSource = "github" | "ghfast" | "ghproxy" | "ghproxynet" | "custom" | "upload";
